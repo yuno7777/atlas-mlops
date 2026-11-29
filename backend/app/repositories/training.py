@@ -1,14 +1,26 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from app.models.dataset import DatasetVersion
 from app.models.enums import JobStatus
 from app.models.registry import ModelVersion
 from app.models.training import Experiment, TrainingDispatch, TrainingJob, TrainingJobLog
+from app.models.user import Project
+
+
+def running_jobs_for_project():
+    running = aliased(TrainingJob)
+    return (
+        select(func.count())
+        .select_from(running)
+        .where(running.project_id == TrainingJob.project_id, running.status == JobStatus.RUNNING)
+        .correlate(TrainingJob)
+        .scalar_subquery()
+    )
 
 
 class TrainingRepository:
@@ -70,12 +82,30 @@ class TrainingRepository:
             self.db.execute(query.order_by(TrainingJobLog.id.asc()).limit(limit)).scalars().all()
         )
 
+    def lock_project_claims(self, project_id: str) -> None:
+        if self.db.get_bind().dialect.name == "postgresql":
+            # Start the job update in a separate statement at READ COMMITTED so
+            # its count sees any competing claim that just released this lock.
+            self.db.execute(
+                select(Project.id).where(Project.id == project_id).with_for_update(key_share=True)
+            )
+
     def claim_job(
-        self, job_id: str, now: datetime, token: str, expires: datetime, deadline: datetime
+        self,
+        job_id: str,
+        now: datetime,
+        token: str,
+        expires: datetime,
+        deadline: datetime,
+        project_limit: int,
     ) -> bool:
         result = self.db.execute(
             update(TrainingJob)
-            .where(TrainingJob.id == job_id, TrainingJob.status == JobStatus.QUEUED)
+            .where(
+                TrainingJob.id == job_id,
+                TrainingJob.status == JobStatus.QUEUED,
+                running_jobs_for_project() < project_limit,
+            )
             .values(
                 status=JobStatus.RUNNING,
                 started_at=now,
@@ -89,9 +119,24 @@ class TrainingRepository:
             )
         )
         if result.rowcount != 1:
+            self._reschedule_unclaimed_delivery(job_id, now)
             return False
         self.clear_dispatch(job_id)
         return True
+
+    def _reschedule_unclaimed_delivery(self, job_id: str, now: datetime) -> None:
+        # A message can reach a worker after another job takes the last slot.
+        # Bring its next delivery forward without shortening a fresh retry backoff.
+        available_at = now + timedelta(seconds=15)
+        self.db.execute(
+            update(TrainingDispatch)
+            .where(
+                TrainingDispatch.job_id == job_id,
+                TrainingDispatch.attempts > 0,
+                TrainingDispatch.available_at > available_at,
+            )
+            .values(available_at=available_at)
+        )
 
     def _live_lease(self, job_id: str, token: str):
         # Use the database clock to compare deadlines consistently across workers.

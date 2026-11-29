@@ -134,6 +134,21 @@ MLflow usage telemetry defaults to disabled in Atlas and its images.
 
 The worker exporter aggregates Celery child-process counters. The API's SLO view is process-local, and its metrics reset on restart. Set `OTEL_EXPORTER_OTLP_ENDPOINT` for traces and collect JSON logs from both processes. Request logs carry `request_id`. Training logs carry `run_id` and the request ID when training came from an HTTP call.
 
+### Training capacity
+
+`TRAINING_PROJECT_CONCURRENCY` defaults to one running job per project. Set the
+same value in every API, beat and worker process. The limit covers all worker
+replicas and applies to native SQLite and Compose PostgreSQL. PostgreSQL uses
+the default READ COMMITTED isolation for training claims. Run database
+migrations before deploying workers.
+
+Saturated projects keep their jobs queued without spending execution attempts.
+Dispatch skips their pending work, so another project can use an available
+worker. A crash retains the slot until recovery moves the abandoned job out of
+the running state. Lowering the limit leaves existing jobs running and blocks
+new claims until the running count falls below the new limit. Worker pool size
+and host resources still determine total capacity.
+
 ### Training recovery alerts
 
 Load [training-alerts.yml](../deploy/training-alerts.yml) through Prometheus

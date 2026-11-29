@@ -6,10 +6,14 @@ import shutil
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateSchema, DropSchema
 
 # Setup temporary test directory and database file
 TEST_DIR = Path(tempfile.mkdtemp(prefix="atlas_test_"))
@@ -20,7 +24,15 @@ os.environ["ENVIRONMENT"] = "test"
 os.environ["JOB_EXECUTION_MODE"] = "sync"
 os.environ["MLFLOW_ENABLED"] = "false"
 os.environ["SECRET_KEY"] = "test-secret-key-that-is-at-least-32-characters-long"
-os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH.as_posix()}"
+POSTGRES_TEST_URL = os.environ.get("ATLAS_TEST_POSTGRES_URL")
+POSTGRES_TEST_SCHEMA = f"atlas_test_{uuid4().hex}"
+if POSTGRES_TEST_URL:
+    isolated_url = make_url(POSTGRES_TEST_URL).update_query_dict(
+        {"options": f"-csearch_path={POSTGRES_TEST_SCHEMA}"}
+    )
+    os.environ["DATABASE_URL"] = isolated_url.render_as_string(hide_password=False)
+else:
+    os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH.as_posix()}"
 
 import app.db.session as session_module
 import app.models  # noqa: F401
@@ -38,10 +50,20 @@ def test_environment() -> Generator[None, None, None]:
     settings = get_settings()
     settings.artifact_root = TEST_DIR / "artifacts"
     settings.artifact_root.mkdir(parents=True, exist_ok=True)
-    Base.metadata.create_all(bind=session_module.engine)
-    yield
-    session_module.engine.dispose()
-    shutil.rmtree(TEST_DIR, ignore_errors=True)
+    admin = create_engine(POSTGRES_TEST_URL) if POSTGRES_TEST_URL else None
+    if admin is not None:
+        with admin.begin() as connection:
+            connection.execute(CreateSchema(POSTGRES_TEST_SCHEMA))
+    try:
+        Base.metadata.create_all(bind=session_module.engine)
+        yield
+    finally:
+        session_module.engine.dispose()
+        if admin is not None:
+            with admin.begin() as connection:
+                connection.execute(DropSchema(POSTGRES_TEST_SCHEMA, cascade=True))
+            admin.dispose()
+        shutil.rmtree(TEST_DIR, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

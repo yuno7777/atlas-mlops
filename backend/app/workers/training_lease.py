@@ -8,6 +8,7 @@ from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.metrics import TRAINING_LEASE_REJECTIONS
 from app.db.session import SessionLocal
 from app.repositories.training import TrainingRepository
@@ -33,18 +34,20 @@ class TrainingLease:
         self._thread = Thread(target=self._heartbeat, name="atlas-training-heartbeat", daemon=True)
 
     def claim(self, db: Session) -> bool:
-        now = datetime.now(UTC)
         repository = TrainingRepository(db)
         job = repository.get_job(self.job_id)
         if job is None:
             return False
         policy = TrainingExecutionPolicy.model_validate(job.config.get("execution_policy", {}))
+        repository.lock_project_claims(job.project_id)
+        now = datetime.now(UTC)
         claimed = repository.claim_job(
             self.job_id,
             now,
             self.token,
             now + self.duration,
             now + timedelta(seconds=policy.timeout_seconds),
+            project_limit=get_settings().training_project_concurrency,
         )
         db.commit()
         if claimed:

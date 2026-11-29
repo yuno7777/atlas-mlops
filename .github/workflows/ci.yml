@@ -17,6 +17,18 @@ jobs:
     name: Backend lint, types, tests and dependency audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+        env:
+          POSTGRES_DB: atlas_ci
+          POSTGRES_USER: atlas_ci
+          POSTGRES_PASSWORD: atlas_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U atlas_ci -d atlas_ci"
+          --health-interval 2s --health-timeout 3s --health-retries 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -38,6 +50,11 @@ jobs:
         working-directory: backend
         run: .venv/bin/python -m mypy app/core/config.py app/core/exceptions.py app/ml/executor.py app/schemas/prediction.py app/services/storage.py app/core/metrics.py app/services/training_metrics.py app/workers/training_lease.py
       - run: make test train-smoke
+      - name: Verify concurrent claims on PostgreSQL
+        working-directory: backend
+        env:
+          ATLAS_TEST_POSTGRES_URL: postgresql+psycopg://atlas_ci:atlas_ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/atlas_ci
+        run: .venv/bin/pytest tests/test_training_dispatch.py -k project_capacity
       - name: Audit locked Python runtime dependencies
         working-directory: backend
         run: .venv/bin/pip-audit --disable-pip --require-hashes -r requirements.lock
