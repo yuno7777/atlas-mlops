@@ -56,8 +56,8 @@ The API saves each new job and its dispatch record in one transaction. A dispatc
 reserves the record for two minutes before publishing. It makes a failed publish
 eligible again after 30 seconds. It gives a successful publish 15 minutes for a
 worker to claim it before trying another delivery. Actual retry time also depends on
-the reconciliation interval and worker availability. Celery beat requests a
-reconciliation every two minutes. A dispatcher can send more than one message over
+the reconciliation interval and worker availability. Celery beat requests a reconciliation every two minutes by default.
+Set `TRAINING_RECONCILE_INTERVAL_SECONDS` to change that cadence. A dispatcher can send more than one message over
 a job's lifetime, and the atomic worker claim allows one to start training.
 Queued cancellation clears the dispatch record in the same transaction.
 
@@ -76,6 +76,16 @@ The job, experiment, workflow, and registry writes require a valid lease. Interr
 attempts may leave unreferenced files or MLflow runs if they lose ownership during an
 external write. Those files cannot be selected through an uncommitted experiment or
 registry version.
+
+## Compose recovery drill
+
+The Atlas CI Compose job runs `scripts/compose_recovery.py` against the disposable
+`atlas-ci` project. The drill restarts PostgreSQL and checks readiness, then
+accepts a training job while Redis is stopped. After Redis restarts, it kills
+the Celery task process supervising the first fit and checks that the fit exits.
+The retry must finish on attempt two and register exactly one model version.
+CI uses a 15-second execution lease and five-second Beat cadence. Run the drill
+only against an isolated stack with synthetic data.
 
 ## Per-job execution policy
 

@@ -32,8 +32,8 @@ jobs:
       - name: Backend lint and format
         working-directory: backend
         run: |
-          .venv/bin/ruff check app tests e2e_server.py ../atlas.py ../scripts/compose_smoke.py
-          .venv/bin/ruff format --check app tests e2e_server.py ../atlas.py ../scripts/compose_smoke.py
+          .venv/bin/ruff check app tests e2e_server.py ../atlas.py ../scripts/compose_smoke.py ../scripts/compose_recovery.py
+          .venv/bin/ruff format --check app tests e2e_server.py ../atlas.py ../scripts/compose_smoke.py ../scripts/compose_recovery.py
       - name: Backend types
         working-directory: backend
         run: .venv/bin/python -m mypy app/core/config.py app/core/exceptions.py app/ml/executor.py app/schemas/prediction.py app/services/storage.py
@@ -121,6 +121,8 @@ jobs:
     env:
       DOMAIN: atlas.example.test
       COMPOSE_PROJECT_NAME: atlas-ci
+      TRAINING_LEASE_SECONDS: 15
+      TRAINING_RECONCILE_INTERVAL_SECONDS: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Generate ephemeral database and signing credentials
@@ -142,6 +144,9 @@ jobs:
           docker compose up --no-build --wait --wait-timeout 180
           python3 scripts/compose_smoke.py
           docker compose exec -T backend python -c "import urllib.request; assert b'atlas_training_jobs_total' in urllib.request.urlopen('http://worker:9101/metrics', timeout=5).read()"
+      - name: Exercise dependency outages and worker recovery
+        timeout-minutes: 7
+        run: python3 scripts/compose_recovery.py
       - name: Container logs
         if: failure()
         run: |

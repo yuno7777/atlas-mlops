@@ -20,15 +20,22 @@ def request_json(
     *,
     data: dict[str, Any] | bytes | None = None,
     headers: dict[str, str] | None = None,
+    expected_status: int | None = None,
+    timeout: float = 15,
 ) -> dict[str, Any] | list[Any]:
     request_headers = {"Content-Type": "application/json", **(headers or {})}
     if isinstance(data, dict):
         data = json.dumps(data).encode()
-    connection = HTTPConnection("127.0.0.1", port, timeout=15)
+    connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request("POST" if data is not None else "GET", path, data, request_headers)
         with connection.getresponse() as response:
-            if response.status >= 400:
+            status_ok = (
+                response.status == expected_status
+                if expected_status is not None
+                else response.status < 400
+            )
+            if not status_ok:
                 raise RuntimeError(
                     f"{path} returned HTTP {response.status}: {response.read(1000).decode()}"
                 )
@@ -37,13 +44,8 @@ def request_json(
         connection.close()
 
 
-def run_lifecycle(*, port: int, execution_mode: str) -> None:
+def prepare_training(port: int) -> tuple[dict[str, str], dict[str, Any]]:
     request = partial(request_json, port)
-    readiness = request("/ready")
-    assert readiness["status"] == "ready", readiness
-    if execution_mode == "celery":
-        assert any(item["name"] == "redis" for item in readiness["checks"]), readiness
-
     suffix = secrets.token_hex(6)
     account = request(
         f"{API}/auth/register",
@@ -55,8 +57,6 @@ def run_lifecycle(*, port: int, execution_mode: str) -> None:
         },
     )
     headers = {"Authorization": f"Bearer {account['access_token']}"}
-    system = request(f"{API}/system/info", headers=headers)
-    assert system["execution_mode"] == execution_mode, system
     workspace = request(f"{API}/workspaces", headers=headers)[0]
     project = request(
         f"{API}/workspaces/{workspace['id']}/projects",
@@ -84,18 +84,27 @@ def run_lifecycle(*, port: int, execution_mode: str) -> None:
         data=b"".join(parts),
         headers={**headers, "Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
-    job = request(
-        f"{API}/training-jobs",
-        data={
-            "project_id": project["id"],
-            "dataset_version_id": dataset["id"],
-            "problem_type": "classification",
-            "target_column": "churn",
-            "feature_columns": ["tenure_months", "monthly_charges"],
-            "algorithms": [{"algorithm": "logistic_regression"}],
-        },
-        headers={**headers, "Idempotency-Key": suffix},
-    )
+    return {**headers, "Idempotency-Key": suffix}, {
+        "project_id": project["id"],
+        "dataset_version_id": dataset["id"],
+        "problem_type": "classification",
+        "target_column": "churn",
+        "feature_columns": ["tenure_months", "monthly_charges"],
+        "algorithms": [{"algorithm": "logistic_regression"}],
+    }
+
+
+def run_lifecycle(*, port: int, execution_mode: str) -> None:
+    request = partial(request_json, port)
+    readiness = request("/ready")
+    assert readiness["status"] == "ready", readiness
+    if execution_mode == "celery":
+        assert any(item["name"] == "redis" for item in readiness["checks"]), readiness
+    headers, training = prepare_training(port)
+    system = request(f"{API}/system/info", headers=headers)
+    assert system["execution_mode"] == execution_mode, system
+    suffix = headers["Idempotency-Key"]
+    job = request(f"{API}/training-jobs", data=training, headers=headers)
     deadline = time.monotonic() + 120
     while job["status"] in {"queued", "running"} and time.monotonic() < deadline:
         time.sleep(1)
@@ -107,12 +116,20 @@ def run_lifecycle(*, port: int, execution_mode: str) -> None:
 
     version = request(
         f"{API}/models",
-        data={"project_id": project["id"], "experiment_id": experiment["id"], "name": "Churn"},
+        data={
+            "project_id": training["project_id"],
+            "experiment_id": experiment["id"],
+            "name": "Churn",
+        },
         headers=headers,
     )
     deployment = request(
         f"{API}/deployments",
-        data={"project_id": project["id"], "model_version_id": version["id"], "name": "Churn"},
+        data={
+            "project_id": training["project_id"],
+            "model_version_id": version["id"],
+            "name": "Churn",
+        },
         headers=headers,
     )
     result = request(
