@@ -1,3 +1,5 @@
+export const TRAINING_PRIORITY_LABELS = ['Low', 'Normal', 'High'] as const
+
 const METRIC_LABELS: Record<string, string> = {
   accuracy: 'Accuracy',
   precision_weighted: 'Precision',

@@ -10,6 +10,7 @@ import type {
   Hyperparameter,
   Page,
   TrainingJobDetail,
+  TrainingPriority,
 } from '../api/types'
 import { useWorkspace } from '../auth/WorkspaceProvider'
 import { Icon } from '../components/Icon'
@@ -29,7 +30,7 @@ import {
   Select,
   Toggle,
 } from '../components/ui'
-import { formatNumber, titleCase } from '../lib/format'
+import { formatNumber, titleCase, TRAINING_PRIORITY_LABELS } from '../lib/format'
 
 type ProblemType = 'classification' | 'regression' | 'clustering'
 
@@ -51,6 +52,7 @@ interface TrainingRequest {
   random_seed: number
   cv_folds: number
   register_model_name?: string
+  priority: TrainingPriority
 }
 
 const PROBLEMS: { id: ProblemType; title: string; description: string }[] = [
@@ -88,6 +90,7 @@ export function NewTrainingPage() {
   const [features, setFeatures] = useState<string[]>([])
   const [sensitiveColumns, setSensitiveColumns] = useState<string[]>([])
   const [selectedAlgorithms, setSelectedAlgorithms] = useState<AlgorithmChoice[]>([])
+  const [priority, setPriority] = useState<TrainingPriority>(1)
   const [runName, setRunName] = useState('')
   const [testSize, setTestSize] = useState(0.2)
   const [randomSeed, setRandomSeed] = useState(42)
@@ -222,6 +225,7 @@ export function NewTrainingPage() {
       test_size: testSize,
       random_seed: randomSeed,
       cv_folds: supportsCv ? cvFolds : 0,
+      priority,
       register_model_name: registerName.trim() || undefined,
     }
     try {
@@ -646,6 +650,21 @@ export function NewTrainingPage() {
                       maxLength={120}
                     />
                   </Field>
+                  <Field
+                    label="Queue priority"
+                    htmlFor="training-priority"
+                    hint="Higher priorities dispatch sooner. Waiting jobs gain priority over time."
+                  >
+                    <Select
+                      id="training-priority"
+                      value={priority}
+                      onChange={(event) => setPriority(Number(event.target.value) as TrainingPriority)}
+                    >
+                      {TRAINING_PRIORITY_LABELS.map((label, value) => (
+                        <option key={label} value={value}>{label}</option>
+                      ))}
+                    </Select>
+                  </Field>
                   <Field label="Test split" htmlFor="training-test-size" hint="Between 10% and 40%.">
                     <div className="input-with-suffix">
                       <Input
@@ -721,6 +740,10 @@ export function NewTrainingPage() {
                   <div>
                     <dt>Algorithms</dt>
                     <dd>{selectedAlgorithmsData.map((algorithm) => algorithm.label).join(', ')}</dd>
+                  </div>
+                  <div>
+                    <dt>Queue priority</dt>
+                    <dd>{TRAINING_PRIORITY_LABELS[priority]}</dd>
                   </div>
                   <div>
                     <dt>Split</dt>

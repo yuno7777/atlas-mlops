@@ -50,11 +50,11 @@ jobs:
         working-directory: backend
         run: .venv/bin/python -m mypy app/core/config.py app/core/exceptions.py app/ml/executor.py app/schemas/prediction.py app/services/storage.py app/core/metrics.py app/services/training_metrics.py app/workers/training_lease.py
       - run: make test train-smoke
-      - name: Verify concurrent claims on PostgreSQL
+      - name: Verify scheduling on PostgreSQL
         working-directory: backend
         env:
           ATLAS_TEST_POSTGRES_URL: postgresql+psycopg://atlas_ci:atlas_ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/atlas_ci
-        run: .venv/bin/pytest tests/test_training_dispatch.py -k project_capacity
+        run: .venv/bin/pytest tests/test_training_dispatch.py -k 'project_capacity or dispatch_priority'
       - name: Audit locked Python runtime dependencies
         working-directory: backend
         run: .venv/bin/pip-audit --disable-pip --require-hashes -r requirements.lock

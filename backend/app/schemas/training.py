@@ -57,6 +57,7 @@ class TrainingJobCreateRequest(BaseModel):
     random_seed: int = Field(default=42, ge=0, le=2_147_483_647)
     cv_folds: int = Field(default=0, ge=0, le=10)
     register_model_name: str | None = Field(default=None, max_length=120)
+    priority: int = Field(default=1, ge=0, le=2, strict=True, description="0 low, 1 normal, 2 high")
     execution_policy: TrainingExecutionPolicy | None = None
     workflow_run_id: str | None = Field(default=None, exclude=True)
 
@@ -103,6 +104,7 @@ class TrainingJobSummary(BaseModel):
     name: str
     problem_type: str
     status: str
+    priority: int
     progress: int
     status_message: str | None
     dataset_version_id: str

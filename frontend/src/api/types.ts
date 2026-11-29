@@ -229,12 +229,15 @@ export interface PreviewResponse {
   returned: number
 }
 
+export type TrainingPriority = 0 | 1 | 2
+
 export interface TrainingJobSummary {
   id: string
   project_id: string
   name: string
   problem_type: string
   status: string
+  priority: TrainingPriority
   progress: number
   status_message: string | null
   dataset_version_id: string

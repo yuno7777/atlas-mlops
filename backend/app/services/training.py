@@ -41,7 +41,7 @@ from app.schemas.training import (
 )
 from app.services.access import require_project
 from app.services.audit import record_audit
-from app.workers.dispatch import dispatch_training_job
+from app.workers.dispatch import dispatch_due_training_jobs
 
 
 def _job_duration(job: TrainingJob) -> float | None:
@@ -64,6 +64,7 @@ def _job_summary(job: TrainingJob, dataset: DatasetVersion | None = None) -> Tra
         name=job.name,
         problem_type=job.problem_type,
         status=job.status,
+        priority=job.priority,
         progress=job.progress,
         status_message=job.status_message,
         dataset_version_id=job.dataset_version_id,
@@ -158,6 +159,10 @@ def create_training_job(
         request_data = payload.model_dump(mode="json")
         if payload.execution_policy is None:
             request_data.pop("execution_policy")
+        # Preserve fingerprints from before priority existed and treat an
+        # explicitly normal priority the same as the omitted default.
+        if payload.priority == 1:
+            request_data.pop("priority")
         canonical = json.dumps(request_data, sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(canonical.encode()).hexdigest()
         replay = _find_replay(db, user, project.id, idempotency_key, fingerprint)
@@ -266,6 +271,7 @@ def create_training_job(
         config=config,
         idempotency_key=idempotency_key,
         status=JobStatus.QUEUED,
+        priority=payload.priority,
         progress=0,
         status_message="Queued",
         created_by=user.id,
@@ -304,6 +310,7 @@ def create_training_job(
         resource_id=job.id,
         details={
             "algorithms": algorithm_ids,
+            "priority": payload.priority,
             "problem_type": problem_type,
             "dataset_version_id": dataset_version.id,
             "retrain_source_deployment_id": retrain_source_deployment_id,
@@ -312,7 +319,7 @@ def create_training_job(
     )
     db.commit()
 
-    dispatch_training_job(job.id)
+    dispatch_due_training_jobs(limit=1)
 
     db.expire_all()
     return get_training_job(db, user, job.id)
