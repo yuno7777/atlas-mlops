@@ -18,8 +18,9 @@ failure after commit, lost broker messages, competing dispatchers, loss during f
 cancellation, and rollback when ownership expires during registration. Per-job
 deadlines, cancellation grace, classified execution retries, and exponential
 backoff are implemented. Supervised fit subprocesses reclaim resources after
-cancellation or lease loss. Next are failure drills against the deployed broker
-and worker, queue priorities, and per-project resource limits.
+cancellation or lease loss. Compose CI exercises PostgreSQL and Redis outages
+and the loss of a live Celery fit supervisor. Next are queue priorities,
+per-project resource limits, and scheduled recovery drills.
 
 Native Windows and Linux runs use SQLite, local artifacts, and the thread worker.
 The Linux Compose profile keeps PostgreSQL, Redis, Celery, MLflow, and the production

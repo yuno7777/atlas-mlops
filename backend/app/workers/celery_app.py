@@ -17,7 +17,7 @@ celery_app = Celery(
 beat_schedule = {
     "reconcile-training-jobs": {
         "task": "app.workers.tasks.reconcile_training_jobs",
-        "schedule": 120,
+        "schedule": settings.training_reconcile_interval_seconds,
     }
 }
 if settings.enable_monitoring_scheduler:
