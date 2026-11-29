@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier, Event
@@ -22,6 +24,7 @@ from app.ml.validation import read_dataframe
 from app.models.registry import ModelVersion, RegisteredModel
 from app.models.training import TrainingDispatch, TrainingJob
 from app.models.user import Project
+from app.schemas.training import TrainingJobCreateRequest
 from app.services.training_runner import execute_training_job, recover_stale_jobs
 from app.workers.dispatch import dispatch_due_training_jobs, dispatch_training_job
 from app.workers.training_lease import LeaseLost, TrainingLease
@@ -55,7 +58,7 @@ def test_recovers_after_submission_commits_but_before_dispatch(
     headers = {**auth_headers, "Idempotency-Key": "crash-before-dispatch"}
     with monkeypatch.context() as patch:
         patch.setattr(
-            "app.services.training.dispatch_training_job",
+            "app.services.training.dispatch_due_training_jobs",
             Mock(side_effect=RuntimeError("simulated API termination after commit")),
         )
         failed = client.post("/api/v1/training-jobs", headers=headers, json=submission)
@@ -107,7 +110,7 @@ def test_unclaimed_job_waits_and_then_retries(
 def test_competing_dispatchers_and_cancellation(
     client, auth_headers, submission, db_session, monkeypatch
 ):
-    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    monkeypatch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
     accepted = client.post("/api/v1/training-jobs", headers=auth_headers, json=submission)
     assert accepted.status_code == 202, accepted.text
     job_id = accepted.json()["id"]
@@ -150,7 +153,7 @@ def test_project_capacity_serializes_claims_and_skips_saturated_projects(
     client, auth_headers, submission, db_session, training_csv, monkeypatch
 ):
     monkeypatch.setattr(get_settings(), "training_project_concurrency", 1)
-    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    monkeypatch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
     monkeypatch.setattr("app.workers.dispatch.DISPATCH_BATCH_SIZE", 1)
     executor = Mock()
     monkeypatch.setattr("app.workers.dispatch.get_job_executor", lambda: executor)
@@ -232,8 +235,90 @@ def test_project_capacity_serializes_claims_and_skips_saturated_projects(
             lease.close()
 
 
+def test_dispatch_priority_ages_eligible_jobs_and_honors_backoff(
+    client, auth_headers, submission, monkeypatch
+):
+    monkeypatch.setattr(get_settings(), "training_priority_aging_seconds", 300)
+    executor = Mock()
+    monkeypatch.setattr("app.workers.dispatch.get_job_executor", lambda: executor)
+
+    def submit(priority):
+        response = client.post(
+            "/api/v1/training-jobs", headers=auth_headers, json={**submission, "priority": priority}
+        )
+        assert response.status_code == 202, response.text
+        assert response.json()["priority"] == priority
+        return response.json()["id"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
+        fresh_low = submit(0)
+        oldest_low = submit(0)
+        older_normal = submit(1)
+        older_low = submit(0)
+        delayed = submit(2)
+        with SessionLocal.begin() as db:
+            now = datetime.now(UTC)
+            for job_id, age in (
+                (oldest_low, 650),
+                (older_normal, 350),
+                (older_low, 325),
+                (delayed, 900),
+            ):
+                db.get(TrainingJob, job_id).created_at = now - timedelta(seconds=age)
+            db.get(TrainingDispatch, delayed).available_at = now + timedelta(minutes=5)
+
+    high = submit(2)
+    # The submit path uses queue ordering, even though a new high-priority job triggered it.
+    executor.enqueue.assert_called_once_with(oldest_low)
+    assert dispatch_due_training_jobs() == 4
+    assert [call.args[0] for call in executor.enqueue.call_args_list] == [
+        oldest_low,
+        older_normal,
+        high,
+        older_low,
+        fresh_low,
+    ]
+    with SessionLocal() as db:
+        assert db.get(TrainingDispatch, delayed).attempts == 0
+
+
+def test_dispatch_priority_preserves_existing_idempotency_keys(
+    client, auth_headers, submission, monkeypatch
+):
+    monkeypatch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
+    headers = {**auth_headers, "Idempotency-Key": "priority-idempotency"}
+    original = client.post("/api/v1/training-jobs", headers=headers, json=submission)
+    assert original.status_code == 202, original.text
+    assert original.json()["priority"] == 1
+    job_id = original.json()["id"]
+    old_payload = TrainingJobCreateRequest.model_validate(submission).model_dump(
+        mode="json", exclude={"priority", "execution_policy"}
+    )
+    canonical = json.dumps(old_payload, sort_keys=True, separators=(",", ":"))
+    with SessionLocal() as db:
+        assert (
+            db.get(TrainingJob, job_id).config["submission_sha256"]
+            == hashlib.sha256(canonical.encode()).hexdigest()
+        )
+
+    replay = client.post(
+        "/api/v1/training-jobs", headers=headers, json={**submission, "priority": 1}
+    )
+    assert replay.status_code == 202 and replay.json()["id"] == job_id
+    changed = client.post(
+        "/api/v1/training-jobs", headers=headers, json={**submission, "priority": 2}
+    )
+    assert changed.status_code == 409
+    for invalid in (-1, 3, True, "2"):
+        response = client.post(
+            "/api/v1/training-jobs", headers=auth_headers, json={**submission, "priority": invalid}
+        )
+        assert response.status_code == 422
+
+
 def test_queue_metrics_report_persisted_state(client, auth_headers, submission, monkeypatch):
-    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    monkeypatch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
     accepted = client.post("/api/v1/training-jobs", headers=auth_headers, json=submission)
     assert accepted.status_code == 202, accepted.text
     job_id = accepted.json()["id"]
@@ -279,7 +364,7 @@ def test_queue_metrics_report_persisted_state(client, auth_headers, submission, 
 
 
 def test_worker_heartbeat_keeps_idle_attempt_live(client, auth_headers, submission, monkeypatch):
-    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    monkeypatch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
     accepted = client.post("/api/v1/training-jobs", headers=auth_headers, json=submission)
     assert accepted.status_code == 202, accepted.text
     job_id = accepted.json()["id"]
@@ -309,7 +394,7 @@ def test_worker_heartbeat_keeps_idle_attempt_live(client, auth_headers, submissi
 def test_expired_worker_cannot_publish_and_retry_reuses_completed_algorithms(
     client, auth_headers, submission, monkeypatch
 ):
-    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    monkeypatch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
     accepted = client.post(
         "/api/v1/training-jobs",
         headers=auth_headers,
@@ -379,7 +464,7 @@ def test_expired_worker_cannot_publish_and_retry_reuses_completed_algorithms(
 def test_expired_execution_honors_budget_and_cancellation(
     client, auth_headers, submission, monkeypatch, cancelled
 ):
-    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    monkeypatch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
     monkeypatch.setattr(get_settings(), "training_max_attempts", 1 if not cancelled else 2)
     accepted = client.post("/api/v1/training-jobs", headers=auth_headers, json=submission)
     assert accepted.status_code == 202, accepted.text
@@ -457,7 +542,7 @@ def _make_retry_due(job_id: str) -> None:
 
 @pytest.mark.parametrize("cancelled", [False, True], ids=["execution-deadline", "cancel-grace"])
 def test_deadlines_fence_a_live_worker(client, auth_headers, submission, monkeypatch, cancelled):
-    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    monkeypatch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
     accepted = client.post(
         "/api/v1/training-jobs",
         headers=auth_headers,
@@ -595,7 +680,7 @@ def _wait_for_fit_marker(marker):
 def test_supervisor_stops_a_live_fit(
     client, auth_headers, submission, blocked_fit_process, monkeypatch, cancelled
 ):
-    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    monkeypatch.setattr("app.services.training.dispatch_due_training_jobs", Mock())
     received = client.post("/api/v1/training-jobs", headers=auth_headers, json=submission)
     assert received.status_code == 202, received.text
     job_id = received.json()["id"]

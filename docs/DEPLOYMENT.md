@@ -149,6 +149,25 @@ the running state. Lowering the limit leaves existing jobs running and blocks
 new claims until the running count falls below the new limit. Worker pool size
 and host resources still determine total capacity.
 
+### Training queue priority
+
+Submit `priority` as an integer in `POST /api/v1/training-jobs`, or choose
+Queue priority in the training form. Existing jobs and requests with no
+priority use normal priority.
+
+| Value | Priority |
+| --- | --- |
+| 0 | Low |
+| 1 | Normal |
+| 2 | High |
+
+Atlas selects from due jobs in projects with available capacity. A job gains
+one priority level per `TRAINING_PRIORITY_AGING_SECONDS` since submission
+(default 300 seconds), up to high. Ties go to the oldest job, then job ID.
+Retry backoff still determines when a job is eligible. This ordering applies
+when Atlas publishes work. Running fits continue, and published work follows
+the worker pool's queue.
+
 ### Training recovery alerts
 
 Load [training-alerts.yml](../deploy/training-alerts.yml) through Prometheus

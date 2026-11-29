@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 
 from app.core.config import get_settings
 from app.db.session import SessionLocal
@@ -81,17 +81,22 @@ def dispatch_training_job(job_id: str) -> bool:
     return delivered
 
 
-def dispatch_due_training_jobs() -> int:
+def dispatch_due_training_jobs(*, limit: int | None = None) -> int:
+    now = datetime.now(UTC)
+    aging = timedelta(seconds=get_settings().training_priority_aging_seconds)
+    effective_priority = case(
+        (TrainingJob.created_at <= now - 2 * aging, 2),
+        (TrainingJob.created_at <= now - aging, case((TrainingJob.priority == 0, 1), else_=2)),
+        else_=TrainingJob.priority,
+    )
     with SessionLocal() as db:
         due = list(
             db.scalars(
-                select(TrainingDispatch.job_id)
-                .where(
-                    TrainingDispatch.available_at <= datetime.now(UTC),
-                    TrainingDispatch.job_id.in_(_dispatchable_jobs()),
-                )
-                .order_by(TrainingDispatch.available_at, TrainingDispatch.job_id)
-                .limit(DISPATCH_BATCH_SIZE)
+                _dispatchable_jobs()
+                .join(TrainingDispatch, TrainingDispatch.job_id == TrainingJob.id)
+                .where(TrainingDispatch.available_at <= now)
+                .order_by(effective_priority.desc(), TrainingJob.created_at, TrainingJob.id)
+                .limit(DISPATCH_BATCH_SIZE if limit is None else limit)
             )
         )
     return sum(dispatch_training_job(job_id) for job_id in due)

@@ -7,6 +7,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -25,6 +26,7 @@ class TrainingJob(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "training_jobs"
     __table_args__ = (
         Index("ix_training_jobs_project_created", "project_id", "created_at"),
+        CheckConstraint("priority BETWEEN 0 AND 2", name="priority_range"),
         Index("ix_training_jobs_status", "status"),
         Index("ix_training_jobs_project_status", "project_id", "status"),
         Index("ix_training_jobs_lease", "status", "lease_expires_at"),
@@ -53,6 +55,7 @@ class TrainingJob(Base, UUIDMixin, TimestampMixin):
     config: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default=JobStatus.QUEUED, nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status_message: Mapped[str | None] = mapped_column(String(255), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

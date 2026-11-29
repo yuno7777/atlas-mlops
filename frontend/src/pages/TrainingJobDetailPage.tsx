@@ -33,6 +33,7 @@ import {
   statusLabel,
   statusTone,
   titleCase,
+  TRAINING_PRIORITY_LABELS,
 } from '../lib/format'
 
 type JobTab = 'overview' | 'logs' | 'configuration'
@@ -333,6 +334,7 @@ export function TrainingJobDetailPage() {
               items={[
                 { label: 'Dataset', value: `${current.dataset_name} v${current.dataset_version}` },
                 { label: 'Problem', value: titleCase(current.problem_type) },
+                { label: 'Queue priority', value: TRAINING_PRIORITY_LABELS[current.priority] },
                 { label: 'Target', value: <span className="mono">{current.target_column ?? 'None'}</span> },
                 {
                   label: 'Features',
