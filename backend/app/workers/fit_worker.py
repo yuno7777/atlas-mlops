@@ -8,15 +8,32 @@ import os
 import sys
 from pathlib import Path
 from threading import Thread
+from time import sleep
 
 logger = logging.getLogger(__name__)
+
+
+def _watch_windows_pipe() -> None:
+    from ctypes import WinDLL
+    from ctypes.wintypes import BOOL, DWORD, HANDLE, LPDWORD, LPVOID
+    from msvcrt import get_osfhandle
+
+    peek = WinDLL("kernel32").PeekNamedPipe
+    peek.argtypes = (HANDLE, LPVOID, DWORD, LPDWORD, LPDWORD, LPDWORD)
+    peek.restype = BOOL
+    handle = get_osfhandle(sys.stdin.fileno())
+    while peek(handle, None, 0, None, None, None):
+        sleep(0.2)
 
 
 def _watch_parent() -> None:
     # The supervisor is the only writer. If it dies, the pipe closes even when
     # Celery or the OS killed it before Python could run a finally block.
     try:
-        os.read(sys.stdin.fileno(), 1)
+        if os.name == "nt":
+            _watch_windows_pipe()
+        else:
+            os.read(sys.stdin.fileno(), 1)
     finally:
         os._exit(2)
 
@@ -62,6 +79,5 @@ if __name__ == "__main__":
     except BaseException:
         logger.exception("Fit subprocess could not return an outcome")
         os._exit(1)
-    # Files are closed by main. Skip interpreter shutdown while the watchdog
-    # is blocked in a Windows CRT pipe read and the supervisor awaits this exit.
+    # Files are closed by main. Exit without joining the control-pipe watcher.
     os._exit(0)
