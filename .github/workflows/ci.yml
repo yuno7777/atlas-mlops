@@ -44,8 +44,8 @@ jobs:
       - name: Backend lint and format
         working-directory: backend
         run: |
-          .venv/bin/ruff check app tests e2e_server.py ../atlas.py ../scripts/compose_smoke.py ../scripts/compose_recovery.py
-          .venv/bin/ruff format --check app tests e2e_server.py ../atlas.py ../scripts/compose_smoke.py ../scripts/compose_recovery.py
+          .venv/bin/ruff check app tests e2e_server.py ../atlas.py ../scripts/compose_smoke.py ../scripts/compose_recovery.py ../scripts/compose_postgres_recovery.py
+          .venv/bin/ruff format --check app tests e2e_server.py ../atlas.py ../scripts/compose_smoke.py ../scripts/compose_recovery.py ../scripts/compose_postgres_recovery.py
       - name: Backend types
         working-directory: backend
         run: .venv/bin/python -m mypy app/core/config.py app/core/exceptions.py app/ml/executor.py app/schemas/prediction.py app/services/storage.py app/core/metrics.py app/services/training_metrics.py app/workers/training_lease.py
@@ -169,6 +169,9 @@ jobs:
       - name: Exercise dependency outages and worker recovery
         timeout-minutes: 7
         run: python3 scripts/compose_recovery.py
+      - name: Exercise PostgreSQL outages during fitting and registration
+        timeout-minutes: 8
+        run: python3 scripts/compose_postgres_recovery.py
       - name: Container logs
         if: failure()
         run: |
