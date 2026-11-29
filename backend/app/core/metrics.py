@@ -55,6 +55,11 @@ TRAINING_RECOVERY = Counter(
     "Committed training interruption outcomes.",
     ["reason", "outcome"],
 )
+TRAINING_FIT_MEMORY_LIMIT = Counter(
+    "atlas_training_fit_memory_limit_total",
+    "Fit subprocesses stopped for exceeding the configured resident memory budget.",
+)
+
 TRAINING_LEASE_REJECTIONS = Counter(
     "atlas_training_lease_rejections_total",
     "Training lease guards rejected by the database.",

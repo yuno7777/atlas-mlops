@@ -74,6 +74,21 @@ class TrainingRepository:
         )
         return items, total
 
+    def is_waiting_for_capacity(self, job_id: str, now: datetime, project_limit: int) -> bool:
+        return (
+            self.db.scalar(
+                select(TrainingJob.id)
+                .join(TrainingDispatch, TrainingDispatch.job_id == TrainingJob.id)
+                .where(
+                    TrainingJob.id == job_id,
+                    TrainingJob.status == JobStatus.QUEUED,
+                    TrainingDispatch.available_at <= now,
+                    running_jobs_for_project() >= project_limit,
+                )
+            )
+            is not None
+        )
+
     def logs(self, job_id: str, after_id: int | None, limit: int = 200) -> list[TrainingJobLog]:
         query = select(TrainingJobLog).where(TrainingJobLog.job_id == job_id)
         if after_id is not None:

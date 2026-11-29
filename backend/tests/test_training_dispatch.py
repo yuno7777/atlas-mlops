@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Barrier, Event
@@ -192,6 +193,9 @@ def test_project_capacity_serializes_claims_and_skips_saturated_projects(
             assert scheduled <= datetime.now(UTC) + timedelta(seconds=15)
 
         _make_retry_due(waiting_id)
+        detail = client.get(f"/api/v1/training-jobs/{waiting_id}", headers=auth_headers)
+        assert detail.json()["waiting_for_capacity"] is True
+        assert "atlas_training_capacity_waiting_jobs 1.0" in client.get("/metrics").text
         assert not dispatch_training_job(waiting_id)
         another_waiting = submit(submission)
         fresh_retry = datetime.now(UTC) + timedelta(minutes=2)
@@ -230,6 +234,9 @@ def test_project_capacity_serializes_claims_and_skips_saturated_projects(
             assert db.get(TrainingJob, waiting_id).status == "completed"
             assert db.get(TrainingJob, waiting_id).execution_attempt == 1
             assert db.get(TrainingJob, other_id).status == "completed"
+        detail = client.get(f"/api/v1/training-jobs/{waiting_id}", headers=auth_headers)
+        assert detail.json()["waiting_for_capacity"] is False
+        assert "atlas_training_capacity_waiting_jobs 0.0" in client.get("/metrics").text
     finally:
         for lease in leases:
             lease.close()
@@ -741,3 +748,51 @@ def test_fit_worker_exits_when_parent_pipe_closes(tmp_path, blocked_fit_process)
             if worker.poll() is None:
                 worker.kill()
     assert not (tmp_path / "result.joblib").exists()
+
+
+def test_fit_memory_budget_stops_live_child_without_retry(
+    client, auth_headers, submission, monkeypatch
+):
+    command = """
+import time
+
+allocation = bytearray(320 * 1024 * 1024)
+allocation[::4096] = b"x" * len(allocation[::4096])
+time.sleep(60)
+"""
+    monkeypatch.setattr(get_settings(), "training_fit_memory_mb", 256)
+    monkeypatch.setattr(
+        "app.workers.fit_process._fit_command", lambda _directory: [sys.executable, "-c", command]
+    )
+    metric = "atlas_training_fit_memory_limit_total"
+    before = REGISTRY.get_sample_value(metric)
+    assert before is not None
+    response = client.post("/api/v1/training-jobs", headers=auth_headers, json=submission)
+    assert response.status_code == 202, response.text
+    result = response.json()
+    assert result["status"] == "failed"
+    assert result["execution_attempt"] == 1
+    (experiment,) = result["experiments"]
+    assert experiment["status"] == "failed"
+    assert "256 MiB resident memory budget" in experiment["error_message"]
+    assert not experiment["artifact_available"]
+    assert dispatch_due_training_jobs() == 0
+    assert REGISTRY.get_sample_value(metric) == before + 1
+
+
+def test_supervised_fit_caps_random_forest_threads(tmp_path, training_csv, monkeypatch):
+    from app.ml.training import TrainingConfig
+    from app.workers.fit_process import run_fit
+
+    monkeypatch.setattr(get_settings(), "training_fit_threads", 2)
+    snapshot = tmp_path / "dataset.csv"
+    snapshot.write_bytes(training_csv)
+    result = run_fit(
+        snapshot,
+        "dataset.csv",
+        "random_forest_classifier",
+        {"n_estimators": 10},
+        TrainingConfig("classification", "churn", None),
+        check_active=lambda: None,
+    )
+    assert result.pipeline.named_steps["model"].n_jobs == 2

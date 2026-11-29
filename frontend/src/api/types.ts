@@ -258,6 +258,7 @@ export interface TrainingJobDetail extends TrainingJobSummary {
   config: JsonObject
   error_message: string | null
   cancel_requested: boolean
+  waiting_for_capacity: boolean
   experiments: ExperimentSummary[]
   created_by: string
 }

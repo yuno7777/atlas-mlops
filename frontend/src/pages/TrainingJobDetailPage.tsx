@@ -253,7 +253,11 @@ export function TrainingJobDetailPage() {
               label={statusLabel(current.status)}
               tone={statusTone(current.status)}
             />
-            <span className="muted">{current.status_message ?? 'No status message'}</span>
+            <span className="muted">
+              {current.waiting_for_capacity
+                ? 'Waiting for a training slot in this project'
+                : current.status_message ?? 'No status message'}
+            </span>
             {active ? (
               <span className="inline-row-tight" style={{ marginLeft: 4 }}>
                 <span className="live-dot" />
