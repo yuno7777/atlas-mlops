@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.exceptions import TrainingError
 from app.core.logging import request_id_ctx, run_id_ctx
-from app.core.metrics import ACTIVE_TRAINING_JOBS, EXPERIMENTS, TRAINING_JOBS
+from app.core.metrics import ACTIVE_TRAINING_JOBS, EXPERIMENTS, TRAINING_JOBS, TRAINING_RECOVERY
 from app.db.session import SessionLocal
 from app.ml.algorithms import get_algorithm
 from app.ml.evaluation import METRIC_DIRECTIONS, primary_metric
@@ -515,7 +515,7 @@ def execute_training_job(job_id: str) -> None:
                 if job is not None:
                     lease.guard(db)
                     if _is_retryable(exc):
-                        _end_interrupted_attempt(
+                        outcome = _end_interrupted_attempt(
                             db,
                             job,
                             _now(),
@@ -523,6 +523,7 @@ def execute_training_job(job_id: str) -> None:
                             allow_retry=True,
                         )
                         lease.commit(db)
+                        TRAINING_RECOVERY.labels(reason="dependency_failure", outcome=outcome).inc()
                         if job.status != JobStatus.QUEUED:
                             TRAINING_JOBS.labels(status=job.status).inc()
                     else:
@@ -579,7 +580,7 @@ def _deadline_passed(deadline: datetime | None, now: datetime) -> bool:
 
 def _end_interrupted_attempt(
     db: Session, job: TrainingJob, now: datetime, reason: str, *, allow_retry: bool
-) -> None:
+) -> str:
     policy = TrainingExecutionPolicy.model_validate(job.config.get("execution_policy", {}))
     budget = policy.max_attempts or get_settings().training_max_attempts
     retry = allow_retry and not job.cancel_requested and job.execution_attempt < budget
@@ -609,7 +610,7 @@ def _end_interrupted_attempt(
             f"{reason} Attempt {job.execution_attempt + 1} eligible in {delay}s.",
             "warning",
         )
-        return
+        return "retry_queued"
 
     job.status = JobStatus.CANCELLED if job.cancel_requested else JobStatus.FAILED
     job.status_message = "Cancelled" if job.cancel_requested else "Failed"
@@ -618,6 +619,9 @@ def _end_interrupted_attempt(
     job.progress = min(job.progress, 99)
     _log(db, job, reason, "warning")
     _finish_workflow(db, job)
+    if job.cancel_requested:
+        return "cancelled"
+    return "retry_exhausted" if allow_retry else "failed"
 
 
 def _reconcile_interrupted_job(job_id: str) -> None:
@@ -667,16 +671,20 @@ def recover_stale_jobs(job_id: str | None = None) -> int:
             assert job is not None
             timed_out = _deadline_passed(job.execution_deadline_at, now)
             if job.cancel_requested:
+                cause = "cancellation"
                 reason = "Training cancelled after the worker stopped or the cancellation deadline elapsed."
             elif timed_out:
+                cause = "execution_deadline"
                 reason = "Training exceeded its execution deadline."
             else:
+                cause = "lease_expired" if job.execution_token is not None else "legacy_timeout"
                 reason = "Training worker lease expired."
-            _end_interrupted_attempt(
+            outcome = _end_interrupted_attempt(
                 db, job, now, reason, allow_retry=job.execution_token is not None and not timed_out
             )
             status = job.status
-            recovered += 1
+        recovered += 1
+        TRAINING_RECOVERY.labels(reason=cause, outcome=outcome).inc()
         if status != JobStatus.QUEUED:
             TRAINING_JOBS.labels(status=status).inc()
     return recovered

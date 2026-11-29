@@ -49,3 +49,25 @@ ACTIVE_TRAINING_JOBS = Gauge(
     "Training jobs currently running.",
     multiprocess_mode="livesum",
 )
+
+TRAINING_RECOVERY = Counter(
+    "atlas_training_recovery_total",
+    "Committed training interruption outcomes.",
+    ["reason", "outcome"],
+)
+TRAINING_LEASE_REJECTIONS = Counter(
+    "atlas_training_lease_rejections_total",
+    "Training lease guards rejected by the database.",
+)
+
+
+# Export a zero before the first event so Prometheus can detect its increase.
+for reason, outcomes in (
+    ("cancellation", ("cancelled",)),
+    ("dependency_failure", ("cancelled", "retry_queued", "retry_exhausted")),
+    ("execution_deadline", ("failed",)),
+    ("lease_expired", ("retry_queued", "retry_exhausted")),
+    ("legacy_timeout", ("failed",)),
+):
+    for outcome in outcomes:
+        TRAINING_RECOVERY.labels(reason=reason, outcome=outcome)

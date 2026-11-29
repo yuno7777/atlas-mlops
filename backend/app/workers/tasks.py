@@ -27,6 +27,8 @@ def _start_metrics(**_kwargs) -> None:
     if not os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
         logger.error("Worker metrics require PROMETHEUS_MULTIPROC_DIR before Celery starts.")
         return
+    from app.core import metrics  # noqa: F401  # Initialize counters before the first scrape.
+
     registry = CollectorRegistry()
     multiprocess.MultiProcessCollector(registry)
     start_http_server(port, addr="0.0.0.0", registry=registry)  # noqa: S104

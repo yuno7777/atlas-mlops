@@ -1,0 +1,36 @@
+groups:
+  - name: atlas-training
+    rules:
+      - alert: AtlasTrainingQueueSnapshotUnavailable
+        expr: max(atlas_training_queue_snapshot_success) == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: No Atlas API replica can read the training queue
+      - alert: AtlasTrainingQueueStalled
+        expr: max(atlas_training_oldest_queued_seconds) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: An Atlas training job has been waiting for more than 15 minutes
+      - alert: AtlasTrainingLeaseRecoveryStalled
+        expr: max(atlas_training_expired_lease_jobs) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Expired Atlas training leases are not being recovered
+      - alert: AtlasTrainingRetryExhausted
+        expr: sum(increase(atlas_training_recovery_total{outcome="retry_exhausted"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: An Atlas training job exhausted its retry budget
+      - alert: AtlasTrainingLeaseRejected
+        expr: sum(increase(atlas_training_lease_rejections_total[15m])) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: Atlas rejected an expired or superseded training lease guard

@@ -1,0 +1,60 @@
+rule_files:
+  - training-alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'atlas_training_queue_snapshot_success{instance="api"}'
+        values: '0+0x10'
+      - series: 'atlas_training_oldest_queued_seconds{instance="api"}'
+        values: '901+0x10'
+      - series: 'atlas_training_expired_lease_jobs{instance="api"}'
+        values: '1+0x10'
+      - series: 'atlas_training_recovery_total{instance="worker",reason="lease_expired",outcome="retry_exhausted"}'
+        values: '0 0 1+0x8'
+      - series: 'atlas_training_lease_rejections_total{instance="worker"}'
+        values: '0 0 1+0x8'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AtlasTrainingQueueSnapshotUnavailable
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: No Atlas API replica can read the training queue}
+      - eval_time: 4m
+        alertname: AtlasTrainingQueueStalled
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AtlasTrainingQueueStalled
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: An Atlas training job has been waiting for more than 15 minutes}
+      - eval_time: 6m
+        alertname: AtlasTrainingLeaseRecoveryStalled
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: Expired Atlas training leases are not being recovered}
+      - eval_time: 6m
+        alertname: AtlasTrainingRetryExhausted
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: An Atlas training job exhausted its retry budget}
+      - eval_time: 6m
+        alertname: AtlasTrainingLeaseRejected
+        exp_alerts:
+          - exp_labels: {severity: info}
+            exp_annotations: {summary: Atlas rejected an expired or superseded training lease guard}
+  - interval: 1m
+    input_series:
+      - series: 'atlas_training_queue_snapshot_success{instance="api1"}'
+        values: '0+0x10'
+      - series: 'atlas_training_queue_snapshot_success{instance="api2"}'
+        values: '1+0x10'
+      - series: 'atlas_training_recovery_total{instance="worker",reason="lease_expired",outcome="retry_queued"}'
+        values: '0 0 1+0x8'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AtlasTrainingQueueSnapshotUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AtlasTrainingRetryExhausted
+        exp_alerts: []
