@@ -31,6 +31,7 @@ from app.db.session import SessionLocal, engine
 from app.ml.executor import InferenceExecutor
 from app.schemas.common import HealthResponse, ReadinessCheck, ReadinessResponse
 from app.services.storage import get_storage
+from app.services.training_metrics import TRAINING_QUEUE_REGISTRY
 from app.services.training_runner import recover_stale_jobs
 from app.workers.dispatch import dispatch_due_training_jobs
 from app.workers.executor import reset_job_executor
@@ -321,7 +322,10 @@ def create_app() -> FastAPI:
 
     @app.get("/metrics", tags=["Meta"])
     def metrics() -> PlainTextResponse:
-        return PlainTextResponse(generate_latest().decode("utf-8"), media_type=CONTENT_TYPE_LATEST)
+        return PlainTextResponse(
+            generate_latest() + generate_latest(TRAINING_QUEUE_REGISTRY),
+            media_type=CONTENT_TYPE_LATEST,
+        )
 
     return app
 

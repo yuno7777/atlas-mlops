@@ -36,7 +36,7 @@ jobs:
           .venv/bin/ruff format --check app tests e2e_server.py ../atlas.py ../scripts/compose_smoke.py ../scripts/compose_recovery.py
       - name: Backend types
         working-directory: backend
-        run: .venv/bin/python -m mypy app/core/config.py app/core/exceptions.py app/ml/executor.py app/schemas/prediction.py app/services/storage.py
+        run: .venv/bin/python -m mypy app/core/config.py app/core/exceptions.py app/ml/executor.py app/schemas/prediction.py app/services/storage.py app/core/metrics.py app/services/training_metrics.py app/workers/training_lease.py
       - run: make test train-smoke
       - name: Audit locked Python runtime dependencies
         working-directory: backend
@@ -137,6 +137,11 @@ jobs:
         run: |
           docker compose config --quiet
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+      - name: Validate training alert rules
+        run: |
+          docker run --rm --volume "${{ github.workspace }}/deploy:/rules:ro" --workdir /rules \
+            --entrypoint /bin/promtool prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 \
+            test rules training-alerts.test.yml
       - name: Build containers
         run: make docker-build
       - name: Run the containerized pipeline

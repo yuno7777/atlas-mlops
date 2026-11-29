@@ -7,7 +7,10 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
+from prometheus_client.parser import text_string_to_metric_families
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -143,6 +146,52 @@ def _expire_worker(job_id: str) -> None:
         job.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
 
 
+def test_queue_metrics_report_persisted_state(client, auth_headers, submission, monkeypatch):
+    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    accepted = client.post("/api/v1/training-jobs", headers=auth_headers, json=submission)
+    assert accepted.status_code == 202, accepted.text
+    job_id = accepted.json()["id"]
+    with SessionLocal.begin() as db:
+        db.get(TrainingJob, job_id).created_at = datetime.now(UTC) - timedelta(minutes=20)
+        db.get(TrainingDispatch, job_id).available_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    def samples():
+        response = client.get("/metrics")
+        assert response.status_code == 200
+        return {
+            sample.name: sample.value
+            for family in text_string_to_metric_families(response.text)
+            for sample in family.samples
+        }
+
+    queued = samples()
+    assert queued["atlas_training_queue_snapshot_success"] == 1
+    assert queued["atlas_training_oldest_queued_seconds"] >= 1200
+    assert queued["atlas_training_dispatch_due_jobs"] == 1
+    assert queued["atlas_training_expired_lease_jobs"] == 0
+
+    lease = TrainingLease(job_id, duration_seconds=120)
+    try:
+        with SessionLocal() as db:
+            assert lease.claim(db)
+        _expire_worker(job_id)
+        running = samples()
+        assert running["atlas_training_oldest_queued_seconds"] == 0
+        assert running["atlas_training_dispatch_due_jobs"] == 0
+        assert running["atlas_training_expired_lease_jobs"] == 1
+    finally:
+        lease.close()
+
+    monkeypatch.setattr(
+        "app.services.training_metrics.SessionLocal",
+        Mock(side_effect=OperationalError("select", None, RuntimeError("database unavailable"))),
+    )
+    failed = samples()
+    assert failed["atlas_training_queue_snapshot_success"] == 0
+    assert "atlas_training_dispatch_due_jobs" not in failed
+    assert "atlas_http_requests_total" in failed
+
+
 def test_worker_heartbeat_keeps_idle_attempt_live(client, auth_headers, submission, monkeypatch):
     monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
     accepted = client.post("/api/v1/training-jobs", headers=auth_headers, json=submission)
@@ -261,9 +310,24 @@ def test_expired_execution_honors_budget_and_cancellation(
                 == 200
             )
         _expire_worker(job_id)
+        rejection_metric = "atlas_training_lease_rejections_total"
+        rejected_before = REGISTRY.get_sample_value(rejection_metric)
+        assert rejected_before is not None
         with SessionLocal.begin() as db, pytest.raises(LeaseLost):
             lease.guard(db)
+        assert REGISTRY.get_sample_value(rejection_metric) == rejected_before + 1
+        labels = {
+            "reason": "cancellation" if cancelled else "lease_expired",
+            "outcome": "cancelled" if cancelled else "retry_exhausted",
+        }
+        recovered_before = REGISTRY.get_sample_value("atlas_training_recovery_total", labels)
+        assert recovered_before is not None
         assert recover_stale_jobs() == 1
+        assert recover_stale_jobs() == 0
+        assert (
+            REGISTRY.get_sample_value("atlas_training_recovery_total", labels)
+            == recovered_before + 1
+        )
     finally:
         lease.close()
     with SessionLocal() as db:

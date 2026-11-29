@@ -8,6 +8,7 @@ from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.metrics import TRAINING_LEASE_REJECTIONS
 from app.db.session import SessionLocal
 from app.repositories.training import TrainingRepository
 from app.schemas.training import TrainingExecutionPolicy
@@ -54,6 +55,7 @@ class TrainingLease:
         """Hold the job's write lock and extend the lease in the caller's transaction."""
         now = datetime.now(UTC)
         if not TrainingRepository(db).update_lease(self.job_id, self.token, now + self.duration):
+            TRAINING_LEASE_REJECTIONS.inc()
             raise LeaseLost(self.job_id)
 
     def check_fitting(self) -> None:

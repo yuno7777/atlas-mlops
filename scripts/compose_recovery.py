@@ -151,6 +151,39 @@ def main() -> None:
         if experiment["status"] == "completed"
     }, versions
     print("Recovered the job on attempt two and registered exactly one model version", flush=True)
+    compose(
+        "exec",
+        "-T",
+        "backend",
+        "python",
+        "-c",
+        """
+from urllib.request import urlopen
+from prometheus_client.parser import text_string_to_metric_families
+
+def samples(url):
+    with urlopen(url, timeout=5) as response:
+        return [
+            sample
+            for family in text_string_to_metric_families(response.read().decode())
+            for sample in family.samples
+        ]
+
+api = samples("http://localhost:8000/metrics")
+worker = samples("http://worker:9101/metrics")
+assert any(
+    sample.name == "atlas_training_queue_snapshot_success" and sample.value == 1
+    for sample in api
+)
+assert sum(
+    sample.value
+    for sample in api + worker
+    if sample.name == "atlas_training_recovery_total"
+    and sample.labels == {"reason": "lease_expired", "outcome": "retry_queued"}
+) == 1
+print("Scraped exactly one committed lease recovery from the API and worker exporters")
+""",
+    )
 
 
 if __name__ == "__main__":

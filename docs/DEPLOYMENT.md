@@ -134,6 +134,26 @@ MLflow usage telemetry defaults to disabled in Atlas and its images.
 
 The worker exporter aggregates Celery child-process counters. The API's SLO view is process-local, and its metrics reset on restart. Set `OTEL_EXPORTER_OTLP_ENDPOINT` for traces and collect JSON logs from both processes. Request logs carry `request_id`. Training logs carry `run_id` and the request ID when training came from an HTTP call.
 
+### Training recovery alerts
+
+Load [training-alerts.yml](../deploy/training-alerts.yml) through Prometheus
+`rule_files` and scrape the private API and worker endpoints. The rules assume
+one Atlas deployment per rule group. Keep separate deployments isolated in
+Prometheus or filter each rule by a deployment label. Use the usual Prometheus
+`up` alert for unreachable scrape targets.
+
+| Signal | Response |
+| --- | --- |
+| `atlas_training_queue_snapshot_success` is zero | Check PostgreSQL (or the native SQLite database) and migrations. Queue gauges are absent until the snapshot succeeds. |
+| `atlas_training_oldest_queued_seconds` stays high | Compare it with `atlas_training_dispatch_due_jobs`. Inspect beat, worker capacity and Redis. An old queued job may be waiting for capacity, a delayed retry, or delivery. Age is measured from submission, including time spent in prior attempts. |
+| `atlas_training_expired_lease_jobs` stays above zero | Check API recovery and Celery beat logs, database connectivity and locks. Allow for the configured reconciliation interval. |
+| `atlas_training_recovery_total{outcome="retry_exhausted"}` increases | Inspect the failed job's logs and its execution policy. Resolve the underlying dependency or worker failure before submitting again. |
+| `atlas_training_lease_rejections_total` increases | Correlate worker logs with deadlines and recovery. A rejection shows the guard blocked the old attempt. Treat repeated rejections as a signal to investigate leases and worker health. |
+
+The API gauges read persisted queue state. Recovery events can come from the API
+or Celery and are counted after commit. Scrape both in Compose. With native
+Windows or Linux execution, scrape the API alone.
+
 ## Reproducing the build
 
 `backend/requirements.txt` contains direct pins. `backend/requirements.lock` contains Python 3.12 runtime pins and hashes. After changing requirements, regenerate it with the following command. Use `npm ci` to install exactly the frontend lockfile. Update Docker image tags and manifest digests together.
