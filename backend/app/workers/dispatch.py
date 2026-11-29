@@ -5,9 +5,11 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
 
+from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.models.enums import JobStatus
 from app.models.training import TrainingDispatch, TrainingJob, TrainingJobLog
+from app.repositories.training import running_jobs_for_project
 from app.workers.executor import get_job_executor
 
 logger = logging.getLogger(__name__)
@@ -18,20 +20,27 @@ UNCLAIMED_DELIVERY_DELAY = timedelta(minutes=15)
 DISPATCH_BATCH_SIZE = 100
 
 
+def _dispatchable_jobs():
+    return select(TrainingJob.id).where(
+        TrainingJob.status == JobStatus.QUEUED,
+        running_jobs_for_project() < get_settings().training_project_concurrency,
+    )
+
+
 def dispatch_training_job(job_id: str) -> bool:
     now = datetime.now(UTC)
     reserved_until = now + DISPATCH_LEASE
-    queued = (
-        select(TrainingJob.id)
-        .where(TrainingJob.id == job_id, TrainingJob.status == JobStatus.QUEUED)
-        .exists()
-    )
+    dispatchable = _dispatchable_jobs().where(TrainingJob.id == job_id).exists()
     # Claim and commit before contacting the broker. A crash leaves a due time
     # instead of a held transaction, and another dispatcher can retry after it.
     with SessionLocal.begin() as db:
         attempt = db.scalar(
             update(TrainingDispatch)
-            .where(TrainingDispatch.job_id == job_id, TrainingDispatch.available_at <= now, queued)
+            .where(
+                TrainingDispatch.job_id == job_id,
+                TrainingDispatch.available_at <= now,
+                dispatchable,
+            )
             .values(available_at=reserved_until, attempts=TrainingDispatch.attempts + 1)
             .returning(TrainingDispatch.attempts)
         )
@@ -77,7 +86,10 @@ def dispatch_due_training_jobs() -> int:
         due = list(
             db.scalars(
                 select(TrainingDispatch.job_id)
-                .where(TrainingDispatch.available_at <= datetime.now(UTC))
+                .where(
+                    TrainingDispatch.available_at <= datetime.now(UTC),
+                    TrainingDispatch.job_id.in_(_dispatchable_jobs()),
+                )
                 .order_by(TrainingDispatch.available_at, TrainingDispatch.job_id)
                 .limit(DISPATCH_BATCH_SIZE)
             )

@@ -21,7 +21,9 @@ backoff are implemented. Supervised fit subprocesses reclaim resources after
 cancellation or lease loss. Compose CI exercises PostgreSQL and Redis outages
 and the loss of a live Celery fit supervisor. Prometheus exposes queue age,
 due dispatches, expired leases, recovery outcomes, and rejected lease guards.
-Next are queue priorities, per-project resource limits, and scheduled recovery drills.
+A database-enforced per-project concurrency limit keeps saturated projects from
+blocking other dispatches. Next are queue priorities, CPU and memory budgets,
+and scheduled recovery drills.
 
 Native Windows and Linux runs use SQLite, local artifacts, and the thread worker.
 The Linux Compose profile keeps PostgreSQL, Redis, Celery, MLflow, and the production

@@ -26,6 +26,7 @@ class TrainingJob(Base, UUIDMixin, TimestampMixin):
     __table_args__ = (
         Index("ix_training_jobs_project_created", "project_id", "created_at"),
         Index("ix_training_jobs_status", "status"),
+        Index("ix_training_jobs_project_status", "project_id", "status"),
         Index("ix_training_jobs_lease", "status", "lease_expires_at"),
         Index(
             "uq_training_jobs_idempotency",

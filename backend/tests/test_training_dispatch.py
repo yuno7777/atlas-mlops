@@ -146,6 +146,92 @@ def _expire_worker(job_id: str) -> None:
         job.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
 
 
+def test_project_capacity_serializes_claims_and_skips_saturated_projects(
+    client, auth_headers, submission, db_session, training_csv, monkeypatch
+):
+    monkeypatch.setattr(get_settings(), "training_project_concurrency", 1)
+    monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
+    monkeypatch.setattr("app.workers.dispatch.DISPATCH_BATCH_SIZE", 1)
+    executor = Mock()
+    monkeypatch.setattr("app.workers.dispatch.get_job_executor", lambda: executor)
+
+    def submit(data):
+        response = client.post("/api/v1/training-jobs", headers=auth_headers, json=data)
+        assert response.status_code == 202, response.text
+        return response.json()["id"]
+
+    first, second = [
+        submit({**submission, "execution_policy": {"max_attempts": 1}}) for _ in range(2)
+    ]
+    assert dispatch_training_job(first)
+    assert dispatch_training_job(second)
+    leases = [TrainingLease(job_id, duration_seconds=120) for job_id in (first, second)]
+    barrier = Barrier(2)
+
+    def claim(lease):
+        with SessionLocal() as db:
+            barrier.wait(timeout=10)
+            return lease.claim(db)
+
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            assert sorted(pool.map(claim, leases)) == [False, True]
+        with SessionLocal() as db:
+            running, waiting = sorted(
+                [db.get(TrainingJob, first), db.get(TrainingJob, second)],
+                key=lambda job: job.status,
+                reverse=True,
+            )
+            assert (running.status, running.execution_attempt) == ("running", 1)
+            assert (waiting.status, waiting.execution_attempt) == ("queued", 0)
+            claimed_id, waiting_id = running.id, waiting.id
+            scheduled = db.get(TrainingDispatch, waiting_id).available_at.replace(tzinfo=UTC)
+            assert scheduled <= datetime.now(UTC) + timedelta(seconds=15)
+
+        _make_retry_due(waiting_id)
+        assert not dispatch_training_job(waiting_id)
+        another_waiting = submit(submission)
+        fresh_retry = datetime.now(UTC) + timedelta(minutes=2)
+        with SessionLocal.begin() as db:
+            db.get(TrainingDispatch, another_waiting).available_at = fresh_retry
+        execute_training_job(another_waiting)
+        with SessionLocal() as db:
+            dispatch = db.get(TrainingDispatch, another_waiting)
+            assert dispatch.attempts == 0
+            assert dispatch.available_at.replace(tzinfo=UTC) == fresh_retry
+
+        original = db_session.get(Project, submission["project_id"])
+        other = Project(workspace_id=original.workspace_id, name="Other project", slug="other")
+        db_session.add(other)
+        db_session.commit()
+        dataset = client.post(
+            "/api/v1/datasets",
+            headers=auth_headers,
+            data={"project_id": other.id, "name": "Other data"},
+            files={"file": ("churn.csv", training_csv, "text/csv")},
+        )
+        assert dataset.status_code == 201, dataset.text
+        other_id = submit(
+            {**submission, "project_id": other.id, "dataset_version_id": dataset.json()["id"]}
+        )
+
+        assert dispatch_due_training_jobs() == 1
+        executor.enqueue.assert_called_with(other_id)
+        execute_training_job(other_id)
+        _expire_worker(claimed_id)
+        assert recover_stale_jobs(claimed_id) == 1
+        assert dispatch_due_training_jobs() == 1
+        executor.enqueue.assert_called_with(waiting_id)
+        execute_training_job(waiting_id)
+        with SessionLocal() as db:
+            assert db.get(TrainingJob, waiting_id).status == "completed"
+            assert db.get(TrainingJob, waiting_id).execution_attempt == 1
+            assert db.get(TrainingJob, other_id).status == "completed"
+    finally:
+        for lease in leases:
+            lease.close()
+
+
 def test_queue_metrics_report_persisted_state(client, auth_headers, submission, monkeypatch):
     monkeypatch.setattr("app.services.training.dispatch_training_job", Mock())
     accepted = client.post("/api/v1/training-jobs", headers=auth_headers, json=submission)

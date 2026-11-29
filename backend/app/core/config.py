@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     job_execution_mode: Literal["celery", "thread", "sync"] = "thread"
     training_reconcile_interval_seconds: int = Field(120, ge=5, le=900)
     training_lease_seconds: int = Field(120, ge=15, le=900)
+    training_project_concurrency: int = Field(1, ge=1, le=64)
     training_max_attempts: int = Field(2, ge=1, le=5)
     thread_workers: int = Field(2, ge=1, le=32)
     redis_url: str = "redis://localhost:6379/0"
