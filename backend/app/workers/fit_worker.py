@@ -15,8 +15,10 @@ logger = logging.getLogger(__name__)
 def _watch_parent() -> None:
     # The supervisor is the only writer. If it dies, the pipe closes even when
     # Celery or the OS killed it before Python could run a finally block.
-    os.read(sys.stdin.fileno(), 1)
-    os._exit(2)
+    try:
+        os.read(sys.stdin.fileno(), 1)
+    finally:
+        os._exit(2)
 
 
 def main() -> None:
@@ -55,4 +57,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        logger.exception("Fit subprocess could not return an outcome")
+        os._exit(1)
+    # Files are closed by main. Skip interpreter shutdown while the watchdog
+    # is blocked in a Windows CRT pipe read and the supervisor awaits this exit.
+    os._exit(0)
