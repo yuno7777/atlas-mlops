@@ -352,6 +352,10 @@ def get_training_job(db: Session, user: User, job_id: str) -> TrainingJobDetail:
         config=job.config,
         error_message=job.error_message,
         cancel_requested=job.cancel_requested,
+        waiting_for_capacity=job.status == JobStatus.QUEUED
+        and repository.is_waiting_for_capacity(
+            job.id, datetime.now(UTC), get_settings().training_project_concurrency
+        ),
         execution_attempt=job.execution_attempt,
         execution_deadline_at=job.execution_deadline_at,
         cancel_deadline_at=job.cancel_deadline_at,

@@ -23,8 +23,9 @@ and the loss of a live Celery fit supervisor. Prometheus exposes queue age,
 due dispatches, expired leases, recovery outcomes, and rejected lease guards.
 A database-enforced per-project concurrency limit keeps saturated projects from
 blocking other dispatches. Due jobs use priority ordering and age into higher
-levels to avoid starvation. Next are CPU and memory budgets, visibility into
-capacity waits, and scheduled recovery drills.
+levels to avoid starvation. Supervised fits limit training threads and stop
+on sampled memory budget violations. The job page and metrics surface waits
+for project capacity. Next are scheduled recovery and cleanup drills.
 
 Native Windows and Linux runs use SQLite, local artifacts, and the thread worker.
 The Linux Compose profile keeps PostgreSQL, Redis, Celery, MLflow, and the production

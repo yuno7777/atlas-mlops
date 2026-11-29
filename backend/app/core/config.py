@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     training_lease_seconds: int = Field(120, ge=15, le=900)
     training_priority_aging_seconds: int = Field(300, ge=1, le=3600)
     training_project_concurrency: int = Field(1, ge=1, le=64)
+    training_fit_threads: int = Field(2, ge=1, le=32)
+    training_fit_memory_mb: int = Field(1024, ge=128, le=65536)
     training_max_attempts: int = Field(2, ge=1, le=5)
     thread_workers: int = Field(2, ge=1, le=32)
     redis_url: str = "redis://localhost:6379/0"

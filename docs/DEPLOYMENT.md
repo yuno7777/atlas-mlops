@@ -149,6 +149,27 @@ the running state. Lowering the limit leaves existing jobs running and blocks
 new claims until the running count falls below the new limit. Worker pool size
 and host resources still determine total capacity.
 
+### Per-fit resource budgets
+
+`TRAINING_FIT_THREADS` defaults to two joblib threads per model fit. Atlas
+limits the fit process's BLAS and OpenMP pools and Arrow CPU and I/O pools to
+one thread each to avoid multiplying parallelism inside estimators.
+
+`TRAINING_FIT_MEMORY_MB` defaults to 1024 MiB per fit subprocess on Windows
+and Linux. The supervisor samples resident memory about every 100 ms and
+stops a subprocess that exceeds the budget. The experiment records the
+memory failure and Atlas skips transient-error retries for that failure.
+Successful experiment profiles record the budget used.
+
+A sampled budget can miss very short spikes. It covers the fit subprocess,
+including dataset parsing, but excludes the API, worker supervisor, and
+artifact upload. Leave headroom for those processes and simultaneous fits
+when selecting the budget. Compose also applies container-level limits.
+
+A due job at a project concurrency limit shows its wait reason on the job
+page. Scrape `atlas_training_capacity_waiting_jobs` for the current count and
+`atlas_training_fit_memory_limit_total` for memory stops.
+
 ### Training queue priority
 
 Submit `priority` as an integer in `POST /api/v1/training-jobs`, or choose

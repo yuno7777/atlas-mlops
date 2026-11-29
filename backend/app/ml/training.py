@@ -211,6 +211,8 @@ def train_algorithm(
     spec: AlgorithmSpec,
     hyperparameters: dict[str, Any],
     config: TrainingConfig,
+    *,
+    fit_threads: int | None = None,
 ) -> TrainingResult:
     started = time.perf_counter()
     if len(df) < MIN_ROWS:
@@ -242,6 +244,8 @@ def train_algorithm(
         raise TrainingError("No usable features remain after dropping empty columns.")
     preprocessor = build_preprocessor(prepared)
     estimator = build_estimator(spec, hyperparameters, config.random_seed)
+    if fit_threads is not None and "n_jobs" in estimator.get_params(deep=False):
+        estimator.set_params(n_jobs=fit_threads)
     pipeline = Pipeline([("preprocess", preprocessor), ("model", estimator)])
 
     try:

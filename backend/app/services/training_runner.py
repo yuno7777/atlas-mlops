@@ -160,7 +160,8 @@ def _commit_terminal(db: Session, job: TrainingJob, lease: TrainingLease) -> Non
 def execute_training_job(job_id: str) -> None:
     db = SessionLocal()
     job: TrainingJob | None = None
-    lease = TrainingLease(job_id, get_settings().training_lease_seconds)
+    settings = get_settings()
+    lease = TrainingLease(job_id, settings.training_lease_seconds)
     claimed = False
     active = False
     snapshot_directory: tempfile.TemporaryDirectory | None = None
@@ -198,7 +199,11 @@ def execute_training_job(job_id: str) -> None:
         provenance = {
             "dataset_version_id": dataset_version.id,
             "dataset_sha256": dataset_version.checksum,
-            "code_revision": get_settings().code_revision,
+            "code_revision": settings.code_revision,
+            "fit_resources": {
+                "threads": settings.training_fit_threads,
+                "memory_mib": settings.training_fit_memory_mb,
+            },
             "python": platform.python_version(),
             "packages": {
                 name: version(name)

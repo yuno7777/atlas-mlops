@@ -8,18 +8,24 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import joblib
+import psutil
 
+from app.core.config import get_settings
 from app.core.exceptions import TrainingError
+from app.core.metrics import TRAINING_FIT_MEMORY_LIMIT
 from app.ml.training import TrainingConfig, TrainingResult
 
-POLL_INTERVAL_SECONDS = 0.5
+LEASE_POLL_SECONDS = 0.5
+MEMORY_POLL_SECONDS = 0.1
+MIB = 1024 * 1024
 TERMINATE_TIMEOUT_SECONDS = 2.0
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
-# Preserve platform paths and numeric runtime settings. Dataset, database,
+# Preserve platform and GPU paths. Dataset, database,
 # broker, and artifact-store configuration stays in the supervising worker.
 FIT_ENV = frozenset(
     {
@@ -35,10 +41,6 @@ FIT_ENV = frozenset(
         "LD_LIBRARY_PATH",
         "CUDA_PATH",
         "CUDA_VISIBLE_DEVICES",
-        "OMP_NUM_THREADS",
-        "OPENBLAS_NUM_THREADS",
-        "MKL_NUM_THREADS",
-        "NUMEXPR_NUM_THREADS",
     }
 )
 
@@ -71,6 +73,8 @@ def run_fit(
     check_active: Callable[[], None],
 ) -> TrainingResult:
     check_active()
+    settings = get_settings()
+    memory_budget = settings.training_fit_memory_mb * MIB
     with tempfile.TemporaryDirectory(prefix="fit-", dir=dataset_path.parent) as temp:
         directory = Path(temp)
         (directory / "input.json").write_text(
@@ -81,23 +85,44 @@ def run_fit(
                     "algorithm": algorithm,
                     "hyperparameters": hyperparameters,
                     "config": asdict(config),
+                    "fit_threads": settings.training_fit_threads,
                 }
             ),
             encoding="utf-8",
         )
         env = {key: value for key, value in os.environ.items() if key.upper() in FIT_ENV}
-        env["PYTHONUTF8"] = "1"
+        env.update(
+            PYTHONUTF8="1",
+            OMP_NUM_THREADS="1",
+            OPENBLAS_NUM_THREADS="1",
+            MKL_NUM_THREADS="1",
+            BLIS_NUM_THREADS="1",
+            NUMEXPR_NUM_THREADS="1",
+        )
         with subprocess.Popen(  # noqa: S603 - fixed interpreter and bundled module
             _fit_command(directory), cwd=BACKEND_ROOT, env=env, stdin=subprocess.PIPE
         ) as process:
             try:
-                while True:
-                    try:
-                        process.wait(timeout=POLL_INTERVAL_SECONDS)
-                    except subprocess.TimeoutExpired:
+                next_lease_check = monotonic()
+                while process.poll() is None:
+                    if monotonic() >= next_lease_check:
                         check_active()
-                    else:
+                        next_lease_check = monotonic() + LEASE_POLL_SECONDS
+                    try:
+                        rss = psutil.Process(process.pid).memory_info().rss
+                    except psutil.NoSuchProcess:
+                        # The child exited between poll() and the memory probe.
                         break
+                    if rss > memory_budget:
+                        TRAINING_FIT_MEMORY_LIMIT.inc()
+                        raise TrainingError(
+                            f"Fit exceeded its {settings.training_fit_memory_mb} MiB resident memory budget."
+                        )
+                    try:
+                        process.wait(timeout=MEMORY_POLL_SECONDS)
+                    except subprocess.TimeoutExpired:
+                        continue
+                process.wait()
                 check_active()
             finally:
                 _stop(process)

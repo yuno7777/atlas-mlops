@@ -125,6 +125,7 @@ class TrainingJobDetail(TrainingJobSummary):
     config: dict[str, Any]
     error_message: str | None
     cancel_requested: bool
+    waiting_for_capacity: bool = False
     execution_attempt: int = 0
     execution_deadline_at: datetime | None = None
     cancel_deadline_at: datetime | None = None
