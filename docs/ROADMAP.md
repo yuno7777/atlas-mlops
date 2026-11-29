@@ -19,7 +19,9 @@ cancellation, and rollback when ownership expires during registration. Per-job
 deadlines, cancellation grace, classified execution retries, and exponential
 backoff are implemented. Supervised fit subprocesses reclaim resources after
 cancellation or lease loss. Compose CI exercises PostgreSQL and Redis outages
-and the loss of a live Celery fit supervisor. Prometheus exposes queue age,
+and the loss of a live Celery fit supervisor. PostgreSQL drills interrupt
+both an active fit and a blocked version insert, verifying single publication
+and reuse of completed work. Prometheus exposes queue age,
 due dispatches, expired leases, recovery outcomes, and rejected lease guards.
 A database-enforced per-project concurrency limit keeps saturated projects from
 blocking other dispatches. Due jobs use priority ordering and age into higher

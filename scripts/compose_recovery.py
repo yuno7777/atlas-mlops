@@ -70,40 +70,77 @@ def wait_for[T](check: Callable[[], T | None], *, timeout: int, description: str
     raise AssertionError(f"Timed out waiting for {description}")
 
 
-def main() -> None:
+def require_ci_project() -> None:
     if os.environ.get("COMPOSE_PROJECT_NAME") != PROJECT:
         raise RuntimeError("Run only against the disposable atlas-ci Compose project")
 
+
+def dependency_readiness(dependency: str, status: str) -> dict | None:
+    try:
+        result = request_json(3000, "/ready", expected_status=200 if status == "ok" else 503)
+    except (OSError, RuntimeError):
+        return None
+    if any(check["name"] == dependency and check["status"] == status for check in result["checks"]):
+        return result
+    return None
+
+
+def assert_single_recovered_model(
+    headers: dict[str, str], project_id: str, job_id: str, expected_experiments: list[str]
+) -> dict:
+    request = partial(request_json, 3000)
+
+    def completed_job() -> dict | None:
+        state = request(f"{API}/training-jobs/{job_id}", headers=headers)
+        assert state["status"] not in {"failed", "cancelled"}, state
+        return state if state["status"] == "completed" else None
+
+    recovered = wait_for(completed_job, timeout=125, description="training retry and registration")
+    assert recovered["execution_attempt"] == 2, recovered
+    assert (
+        sorted(experiment["status"] for experiment in recovered["experiments"])
+        == expected_experiments
+    ), recovered
+    models = request(f"{API}/models?project_id={project_id}", headers=headers)
+    assert models["total"] == 1, models
+    versions = request(f"{API}/models/{models['items'][0]['id']}/versions", headers=headers)
+    assert len(versions) == 1, versions
+    assert versions[0]["experiment_id"] in {
+        experiment["id"]
+        for experiment in recovered["experiments"]
+        if experiment["status"] == "completed"
+    }, versions
+    return recovered
+
+
+def main() -> None:
+    require_ci_project()
     request = partial(request_json, 3000)
     assert request("/ready")["status"] == "ready"
     headers, training = prepare_training(3000)
 
-    def readiness(dependency: str, status: str) -> dict | None:
-        try:
-            result = request("/ready", expected_status=200 if status == "ok" else 503)
-        except (OSError, RuntimeError):
-            return None
-        return (
-            result
-            if {"name": dependency, "status": status}
-            in [{"name": check["name"], "status": check["status"]} for check in result["checks"]]
-            else None
-        )
-
     compose("stop", "--timeout", "5", "postgres")
     try:
         wait_for(
-            lambda: readiness("database", "failed"), timeout=30, description="PostgreSQL outage"
+            lambda: dependency_readiness("database", "failed"),
+            timeout=30,
+            description="PostgreSQL outage",
         )
     finally:
         compose("start", "postgres")
-    wait_for(lambda: readiness("database", "ok"), timeout=45, description="PostgreSQL recovery")
+    wait_for(
+        lambda: dependency_readiness("database", "ok"),
+        timeout=45,
+        description="PostgreSQL recovery",
+    )
     print("Atlas readiness followed the PostgreSQL outage and recovery", flush=True)
 
     compose("stop", "--timeout", "5", "redis")
     watcher = None
     try:
-        wait_for(lambda: readiness("redis", "failed"), timeout=30, description="Redis outage")
+        wait_for(
+            lambda: dependency_readiness("redis", "failed"), timeout=30, description="Redis outage"
+        )
         payload = {
             **training,
             "register_model_name": "Recovered churn model",
@@ -122,7 +159,9 @@ def main() -> None:
     finally:
         compose("start", "redis")
     try:
-        wait_for(lambda: readiness("redis", "ok"), timeout=45, description="Redis recovery")
+        wait_for(
+            lambda: dependency_readiness("redis", "ok"), timeout=45, description="Redis recovery"
+        )
         assert watcher is not None
         assert watcher.wait(timeout=170) == 0
     finally:
@@ -130,26 +169,9 @@ def main() -> None:
             watcher.kill()
             watcher.wait(timeout=10)
 
-    def completed_job() -> dict | None:
-        state = request(f"{API}/training-jobs/{job['id']}", headers=headers)
-        assert state["status"] not in {"failed", "cancelled"}, state
-        return state if state["status"] == "completed" else None
-
-    recovered = wait_for(completed_job, timeout=125, description="training retry and registration")
-    assert recovered["execution_attempt"] == 2, recovered
-    assert sorted(experiment["status"] for experiment in recovered["experiments"]) == [
-        "completed",
-        "failed",
-    ]
-    models = request(f"{API}/models?project_id={training['project_id']}", headers=headers)
-    assert models["total"] == 1, models
-    versions = request(f"{API}/models/{models['items'][0]['id']}/versions", headers=headers)
-    assert len(versions) == 1, versions
-    assert versions[0]["experiment_id"] in {
-        experiment["id"]
-        for experiment in recovered["experiments"]
-        if experiment["status"] == "completed"
-    }, versions
+    assert_single_recovered_model(
+        headers, training["project_id"], job["id"], ["completed", "failed"]
+    )
     print("Recovered the job on attempt two and registered exactly one model version", flush=True)
     compose(
         "exec",

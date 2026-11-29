@@ -84,6 +84,12 @@ The Atlas CI Compose job runs `scripts/compose_recovery.py` against the disposab
 accepts a training job while Redis is stopped. After Redis restarts, it kills
 the Celery task process supervising the first fit and checks that the fit exits.
 The retry must finish on attempt two and register exactly one model version.
+In the same isolated stack, `scripts/compose_postgres_recovery.py` stops
+PostgreSQL while a fit child is live and while a separate job is blocked on a
+version insert. It verifies that the first fit child exits during the outage,
+that both jobs finish on attempt two with one registered version each, and
+that the registration retry reuses the original completed experiment.
+
 CI uses a 15-second execution lease and five-second Beat cadence. Run the drill
 only against an isolated stack with synthetic data.
 
