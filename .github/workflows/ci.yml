@@ -100,6 +100,9 @@ jobs:
           python -m pip install uv==0.13.9
           python -m atlas setup
       - name: Diagnose and exercise native training
+        timeout-minutes: 6
+        env:
+          PYTEST_ADDOPTS: '-v -o faulthandler_timeout=45'
         run: |
           python -m atlas doctor
           python -m atlas test
